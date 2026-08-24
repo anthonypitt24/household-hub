@@ -3,20 +3,26 @@ import sqlite3
 from datetime import datetime, timedelta
 import pandas as pd
 
-# Page setup
+# ============================================================
+# PAGE SETUP
+# ============================================================
+
 st.set_page_config(
     page_title="Household Hub",
     page_icon="🏠",
     layout="centered"
 )
 
-# --- Database Setup ---
+
+# ============================================================
+# DATABASE
+# ============================================================
+
 def get_db():
-    conn = sqlite3.connect(
+    return sqlite3.connect(
         "chores.db",
         check_same_thread=False
     )
-    return conn
 
 
 def init_db():
@@ -39,6 +45,7 @@ def init_db():
     c.execute("SELECT COUNT(*) FROM tasks")
 
     if c.fetchone()[0] == 0:
+
         seed_tasks = [
             (
                 "Bins Kerbside",
@@ -106,8 +113,7 @@ def init_db():
         ]
 
         c.executemany("""
-            INSERT INTO tasks
-            (
+            INSERT INTO tasks (
                 title,
                 owner,
                 zone,
@@ -127,52 +133,103 @@ def init_db():
 init_db()
 
 
-# --- Helper Functions ---
+# ============================================================
+# COMPLETE TASK
+# ============================================================
+
 def complete_task(task_id):
+
     conn = get_db()
     c = conn.cursor()
 
     c.execute(
-        "UPDATE tasks SET last_completed = ? WHERE id = ?",
-        (datetime.now().isoformat(), task_id)
+        """
+        UPDATE tasks
+        SET last_completed = ?
+        WHERE id = ?
+        """,
+        (
+            datetime.now().isoformat(),
+            task_id
+        )
     )
 
     conn.commit()
     conn.close()
 
 
+# ============================================================
+# CHECK WHETHER TASK IS DUE
+# ============================================================
+
 def is_due(row):
+
+    # Never completed = due
+    if pd.isna(row["last_completed"]):
+        return True
+
     if not row["last_completed"]:
         return True
 
-    last_dt = datetime.fromisoformat(
-        row["last_completed"]
-    )
+    try:
+        last_dt = datetime.fromisoformat(
+            str(row["last_completed"])
+        )
+    except (ValueError, TypeError):
+        return True
 
     days_passed = (
         datetime.now() - last_dt
     ).days
 
-    return days_passed >= row["interval_days"]
+    return days_passed >= int(
+        row["interval_days"]
+    )
 
 
-# --- UI Layout ---
+# ============================================================
+# LOAD TASKS
+# ============================================================
+
+conn = get_db()
+
+df = pd.read_sql_query(
+    "SELECT * FROM tasks",
+    conn
+)
+
+conn.close()
+
+
+# ============================================================
+# MAIN PAGE
+# ============================================================
+
 today = datetime.now()
-
-is_monday = today.strftime("%A") == "Monday"
 
 st.title("🏠 Household Hub")
 
 st.caption(
-    f"{today.strftime('%A, %d %B %Y')}"
+    today.strftime("%A, %d %B %Y")
 )
 
-if is_monday:
+
+# ============================================================
+# MONDAY WARNING
+# ============================================================
+
+if today.strftime("%A") == "Monday":
+
     st.warning(
-        "⚠️ **Monday Routine:** Evening bin rollout, "
-        "upstairs hoovering, and bathroom clean due tonight."
+        "⚠️ **Monday Routine:** "
+        "Evening bin rollout, upstairs hoovering, "
+        "and bathroom clean due tonight."
     )
 
+
+# ============================================================
+# USER SELECTION
+# ============================================================
 
 users = [
     "Anthony",
@@ -188,55 +245,61 @@ selected_user = st.segmented_control(
 )
 
 
-# --- Query ---
-conn = get_db()
-
-df = pd.read_sql_query(
-    "SELECT * FROM tasks",
-    conn
-)
-
-conn.close()
-
+# ============================================================
+# FILTER TASKS
+# ============================================================
 
 if selected_user != "All Tasks":
+
     df_filtered = df[
         df["owner"] == selected_user
     ]
+
 else:
+
     df_filtered = df
 
 
 st.divider()
 
 
-due_tasks = []
-upcoming_tasks = []
+# ============================================================
+# SPLIT INTO DUE / COMPLETED
+# ============================================================
 
+due_tasks = []
+completed_tasks = []
 
 for _, row in df_filtered.iterrows():
 
     if is_due(row):
+
         due_tasks.append(row)
 
     else:
-        upcoming_tasks.append(row)
+
+        completed_tasks.append(row)
 
 
-# --- Due Tasks ---
+# ============================================================
+# DUE TASKS
+# ============================================================
+
 st.subheader("📋 Due for Action")
 
 if not due_tasks:
 
     st.success(
-        "All up to date! Great job."
+        "🎉 All up to date! Great job."
     )
 
 else:
 
     for task in due_tasks:
 
-        col1, col2 = st.columns([4, 1])
+        col1, col2 = st.columns(
+            [4, 1]
+        )
 
         with col1:
 
@@ -249,12 +312,16 @@ else:
                 f"{task['zone']}*"
             )
 
-            if task["target_day"]:
+            if pd.notna(
+                task["target_day"]
+            ):
 
-                detail += (
-                    f" • Scheduled: "
-                    f"{task['target_day']}"
-                )
+                if task["target_day"]:
+
+                    detail += (
+                        f" • Scheduled: "
+                        f"{task['target_day']}"
+                    )
 
             st.caption(detail)
 
@@ -262,16 +329,21 @@ else:
 
             if st.button(
                 "Done",
-                key=f"btn_{task['id']}"
+                key=f"done_{task['id']}"
             ):
 
-                complete_task(task["id"])
+                complete_task(
+                    task["id"]
+                )
 
                 st.rerun()
 
 
-# --- Recently Completed ---
-if upcoming_tasks:
+# ============================================================
+# RECENTLY COMPLETED
+# ============================================================
+
+if completed_tasks:
 
     st.divider()
 
@@ -279,23 +351,42 @@ if upcoming_tasks:
         "✅ Recently Completed"
     )
 
-    for task in upcoming_tasks:
+    for task in completed_tasks:
 
-        last_dt = datetime.fromisoformat(
+        # Safely deal with database values
+        if pd.isna(
             task["last_completed"]
-        ).strftime("%d %b")
+        ):
+            continue
 
-        next_due = (
-            datetime.fromisoformat(
-                task["last_completed"]
+        try:
+
+            last_dt = datetime.fromisoformat(
+                str(task["last_completed"])
             )
+
+        except (
+            ValueError,
+            TypeError
+        ):
+
+            continue
+
+        completed_date = last_dt.strftime(
+            "%d %b"
+        )
+
+        next_due_date = (
+            last_dt
             + timedelta(
-                days=task["interval_days"]
+                days=int(
+                    task["interval_days"]
+                )
             )
         ).strftime("%d %b")
 
         st.markdown(
             f"**{task['title']}** — "
-            f"Completed on {last_dt} "
-            f"*(Next: {next_due})*"
-      )
+            f"Completed on {completed_date} "
+            f"*(Next: {next_due_date})*"
+        )
